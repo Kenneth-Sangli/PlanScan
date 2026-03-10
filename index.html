@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PlanScan — Analyse de Plans | Eiffage</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+</head>
+<body>
+    <!-- HEADER -->
+    <header class="header">
+        <div class="header-left">
+            <div class="logo">
+                <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+                    <rect width="32" height="32" rx="6" fill="#1a56db"/>
+                    <path d="M8 24V8h6v6h4V8h6v16h-6v-6h-4v6z" fill="white"/>
+                </svg>
+            </div>
+            <div>
+                <h1 class="header-title">PlanScan</h1>
+                <p class="header-subtitle">Analyse automatique de plans par points colorés</p>
+            </div>
+        </div>
+        <div class="header-right">
+            <span class="badge">Eiffage</span>
+        </div>
+    </header>
+
+    <main class="main-container">
+        <!-- ZONE GAUCHE : PLAN -->
+        <section class="plan-section">
+            <!-- Zone d'upload (visible quand aucun plan chargé) -->
+            <div id="uploadZone" class="upload-zone">
+                <div class="upload-content">
+                    <svg class="upload-icon" viewBox="0 0 48 48" fill="none" width="64" height="64">
+                        <path d="M24 4L14 16h7v12h6V16h7L24 4z" fill="#1a56db"/>
+                        <path d="M8 34v6h32v-6" stroke="#1a56db" stroke-width="3" stroke-linecap="round"/>
+                    </svg>
+                    <p class="upload-text">Glissez-déposez votre plan ici</p>
+                    <p class="upload-subtext">ou</p>
+                    <label class="btn btn-primary upload-btn" for="fileInput">Choisir un fichier</label>
+                    <input type="file" id="fileInput" accept="image/*,.pdf" hidden>
+                    <p class="upload-formats">Formats acceptés : JPG, PNG, BMP, WEBP, PDF</p>
+                </div>
+            </div>
+
+            <!-- Zone du canvas (visible après upload) -->
+            <div id="canvasZone" class="canvas-zone" style="display:none;">
+                <div class="canvas-toolbar">
+                    <button class="tool-btn" id="btnMove" title="Déplacer le plan">
+                        <svg viewBox="0 0 20 20" width="18" height="18"><path d="M10 2l3 3h-2v4h4V7l3 3-3 3v-2h-4v4h2l-3 3-3-3h2v-4H5v2l-3-3 3-3v2h4V5H7l3-3z" fill="currentColor"/></svg>
+                        <span>Déplacer</span>
+                    </button>
+                    <button class="tool-btn active" id="btnPipette" title="Pipette — Cliquer sur le plan pour capturer une couleur">
+                        <svg viewBox="0 0 20 20" width="18" height="18"><path d="M17.5 2.5a2.12 2.12 0 00-3 0l-1.5 1.5-1-1-1.5 1.5 1 1-7 7V16h3.5l7-7 1 1 1.5-1.5-1-1 1.5-1.5a2.12 2.12 0 000-3z" fill="currentColor"/></svg>
+                        <span>Pipette</span>
+                    </button>
+                    <div class="toolbar-separator"></div>
+                    <button class="tool-btn" id="btnZoomIn" title="Zoom +">
+                        <svg viewBox="0 0 20 20" width="18" height="18"><path d="M8 4v3H5v2h3v3h2V9h3V7h-3V4H8z" fill="currentColor"/><circle cx="9" cy="9" r="7" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M14 14l4 4" stroke="currentColor" stroke-width="2"/></svg>
+                    </button>
+                    <button class="tool-btn" id="btnZoomOut" title="Zoom -">
+                        <svg viewBox="0 0 20 20" width="18" height="18"><path d="M5 7h8v2H5z" fill="currentColor"/><circle cx="9" cy="9" r="7" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M14 14l4 4" stroke="currentColor" stroke-width="2"/></svg>
+                    </button>
+                    <button class="tool-btn" id="btnFitView" title="Ajuster à la vue">
+                        <svg viewBox="0 0 20 20" width="18" height="18"><path d="M3 3h5V1H1v7h2V3zm9-2v2h5v5h2V1h-7zM3 12H1v7h7v-2H3v-5zm14 5h-5v2h7v-7h-2v5z" fill="currentColor"/></svg>
+                    </button>
+                    <div class="toolbar-separator"></div>
+                    <button class="tool-btn" id="btnNewPlan" title="Charger un nouveau plan">
+                        <svg viewBox="0 0 20 20" width="18" height="18"><path d="M4 4h8l4 4v8a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2z" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M12 4v4h4" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>
+                        <span>Nouveau</span>
+                    </button>
+                    <div class="toolbar-spacer"></div>
+                    <span id="zoomLevel" class="zoom-label">100%</span>
+                </div>
+                <div class="canvas-wrapper" id="canvasWrapper">
+                    <canvas id="planCanvas"></canvas>
+                    <canvas id="overlayCanvas"></canvas>
+                </div>
+                <!-- Pipette preview -->
+                <div id="pipettePreview" class="pipette-preview" style="display:none;">
+                    <div class="pipette-swatch" id="pipetteSwatch"></div>
+                    <span id="pipetteRGB" class="pipette-rgb"></span>
+                </div>
+            </div>
+
+            <!-- RÉSULTATS (sous le plan) -->
+            <div id="resultsSection" class="results-section" style="display:none;">
+                <div class="results-header">
+                    <h2>Résultats de l'analyse</h2>
+                    <div class="results-actions">
+                        <button class="btn btn-outline" id="btnExportCSV">
+                            <svg viewBox="0 0 20 20" width="16" height="16"><path d="M3 17h14v-5h-2v3H5v-3H3v5zm7-12v8h2V5h3l-4-4-4 4h3z" fill="currentColor" transform="rotate(180 10 10)"/></svg>
+                            Exporter CSV
+                        </button>
+                    </div>
+                </div>
+                <div class="results-summary" id="resultsSummary"></div>
+                <table class="results-table" id="resultsTable">
+                    <thead>
+                        <tr>
+                            <th>Couleur</th>
+                            <th>Équipement</th>
+                            <th>Quantité</th>
+                        </tr>
+                    </thead>
+                    <tbody id="resultsBody"></tbody>
+                    <tfoot id="resultsFoot"></tfoot>
+                </table>
+            </div>
+        </section>
+
+        <!-- ZONE DROITE : CONFIGURATION -->
+        <aside class="config-panel">
+            <div class="config-section">
+                <h3 class="config-title">
+                    <svg viewBox="0 0 20 20" width="18" height="18"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5" fill="none"/><circle cx="10" cy="10" r="3" fill="currentColor"/></svg>
+                    Couleurs à détecter
+                </h3>
+                <p class="config-hint">Utilisez la <strong>pipette</strong> pour cliquer sur une couleur du plan, ou ajoutez manuellement.</p>
+
+                <div id="mappingList" class="mapping-list">
+                    <!-- Les lignes de mapping seront ajoutées ici dynamiquement -->
+                </div>
+
+                <button class="btn btn-secondary btn-full" id="btnAddMapping">
+                    <svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                    Ajouter une couleur
+                </button>
+            </div>
+
+            <div class="config-section">
+                <h3 class="config-title">
+                    <svg viewBox="0 0 20 20" width="18" height="18"><path d="M10 1l2.5 6H19l-5 4 2 6.5L10 14l-6 3.5 2-6.5-5-4h6.5z" fill="currentColor"/></svg>
+                    Paramètres de détection
+                </h3>
+
+                <div class="param-group">
+                    <label class="param-label">
+                        Tolérance couleur
+                        <span class="param-value" id="toleranceValue">50</span>
+                    </label>
+                    <input type="range" id="toleranceSlider" min="10" max="120" value="50" class="slider">
+                    <p class="param-hint">Plus élevé = détecte plus de nuances proches</p>
+                </div>
+
+                <div class="param-group">
+                    <label class="param-label">
+                        Taille minimum (pixels)
+                        <span class="param-value" id="minSizeValue">20</span>
+                    </label>
+                    <input type="range" id="minSizeSlider" min="5" max="200" value="20" class="slider">
+                    <p class="param-hint">Ignore les zones trop petites (bruit)</p>
+                </div>
+            </div>
+
+            <button class="btn btn-primary btn-large btn-full" id="btnAnalyze" disabled>
+                <svg viewBox="0 0 20 20" width="20" height="20"><circle cx="9" cy="9" r="7" stroke="currentColor" stroke-width="2" fill="none"/><path d="M14 14l5 5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+                Lancer l'analyse
+            </button>
+
+            <div id="analysisProgress" class="progress-container" style="display:none;">
+                <div class="progress-bar">
+                    <div class="progress-fill" id="progressFill"></div>
+                </div>
+                <p class="progress-text" id="progressText">Analyse en cours...</p>
+            </div>
+        </aside>
+    </main>
+
+    <!-- MODAL : Ajout couleur après pipette -->
+    <div id="colorModal" class="modal" style="display:none;">
+        <div class="modal-backdrop"></div>
+        <div class="modal-content">
+            <h3>Nouvelle couleur détectée</h3>
+            <div class="modal-color-preview">
+                <div class="modal-swatch" id="modalSwatch"></div>
+                <span id="modalRGBText"></span>
+            </div>
+            <div class="form-group">
+                <label for="modalEquipmentName">Nom de l'équipement</label>
+                <input type="text" id="modalEquipmentName" placeholder="Ex : Double WC, Lavabo, Prise..." class="input" autofocus>
+            </div>
+            <div class="modal-actions">
+                <button class="btn btn-outline" id="modalCancel">Annuler</button>
+                <button class="btn btn-primary" id="modalConfirm">Ajouter</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
