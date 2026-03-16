@@ -485,16 +485,22 @@
         });
     }
 
-    function addMapping(color, name) {
+    function addMapping(color, name, shapeSignature = null) {
         const id = state.nextMappingId++;
         const hex = rgbToHex(color.r, color.g, color.b);
-        const mapping = { id, color: { r: color.r, g: color.g, b: color.b, hex }, name, count: null };
+        const mapping = {
+            id,
+            color: { r: color.r, g: color.g, b: color.b, hex },
+            name,
+            count: null,
+            shapeSignature,
+        };
         state.mappings.push(mapping);
         renderMappingItem(mapping);
         updateAnalyzeButton();
     }
 
-    function addOrMergeMapping(color, name) {
+    function addOrMergeMapping(color, name, shapeSignature = null) {
         const thresholdSq = 24 * 24;
         let existing = null;
 
@@ -502,14 +508,17 @@
             const dr = mapping.color.r - color.r;
             const dg = mapping.color.g - color.g;
             const db = mapping.color.b - color.b;
-            if ((dr * dr + dg * dg + db * db) <= thresholdSq) {
+            const sameColor = (dr * dr + dg * dg + db * db) <= thresholdSq;
+            const sameShape = !shapeSignature || !mapping.shapeSignature || areShapesCompatible(shapeSignature, mapping.shapeSignature);
+
+            if (sameColor && sameShape) {
                 existing = mapping;
                 break;
             }
         }
 
         if (!existing) {
-            addMapping(color, name || 'Équipement à confirmer');
+            addMapping(color, name || 'Équipement à confirmer', shapeSignature);
             return;
         }
 
@@ -554,7 +563,7 @@
 
             chips.forEach((chip, i) => {
                 const label = labels[i] || `Équipement à confirmer ${i + 1}`;
-                addOrMergeMapping(chip.color, label);
+                addOrMergeMapping(chip.color, label, chip.shapeSignature);
             });
 
             if (legendHint) {
@@ -632,7 +641,9 @@
                 const dr = c.color.r - d.color.r;
                 const dg = c.color.g - d.color.g;
                 const db = c.color.b - d.color.b;
-                if ((dr * dr + dg * dg + db * db) < colorThresholdSq) {
+                const sameColor = (dr * dr + dg * dg + db * db) < colorThresholdSq;
+                const sameShape = areShapesCompatible(c.shapeSignature, d.shapeSignature);
+                if (sameColor && sameShape) {
                     duplicate = true;
                     break;
                 }
@@ -687,6 +698,11 @@
         let sumR = 0;
         let sumG = 0;
         let sumB = 0;
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let perimeterEdges = 0;
 
         while (head < queue.length) {
             const idx = queue[head++];
@@ -703,6 +719,15 @@
             sumX += gx;
             sumY += gy;
             size++;
+            if (gx < minX) minX = gx;
+            if (gy < minY) minY = gy;
+            if (gx > maxX) maxX = gx;
+            if (gy > maxY) maxY = gy;
+
+            if (y === 0 || mask[idx - width] === 0) perimeterEdges++;
+            if (y === height - 1 || mask[idx + width] === 0) perimeterEdges++;
+            if (x === 0 || mask[idx - 1] === 0) perimeterEdges++;
+            if (x === width - 1 || mask[idx + 1] === 0) perimeterEdges++;
 
             const neighbors = [
                 y > 0 ? idx - width : -1,
@@ -719,6 +744,9 @@
             }
         }
 
+        const bboxW = Math.max(1, maxX - minX + 1);
+        const bboxH = Math.max(1, maxY - minY + 1);
+
         return {
             cx: Math.round(sumX / size),
             cy: Math.round(sumY / size),
@@ -728,6 +756,7 @@
                 g: Math.round(sumG / size),
                 b: Math.round(sumB / size),
             },
+            shapeSignature: buildShapeSignature(size, perimeterEdges, bboxW, bboxH),
         };
     }
 
@@ -897,7 +926,9 @@
                         currentLabel++;
                         const cluster = bfs(matches, labels, width, height, x, y, currentLabel);
                         if (cluster.size >= minSize) {
-                            clusters.push(cluster);
+                            if (!mapping.shapeSignature || areShapesCompatible(cluster.shapeSignature, mapping.shapeSignature)) {
+                                clusters.push(cluster);
+                            }
                         }
                     }
                 }
@@ -939,6 +970,11 @@
         labels[startY * width + startX] = label;
         let sumX = 0, sumY = 0, count = 0;
         let head = 0;
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let perimeterEdges = 0;
 
         while (head < queue.length) {
             const idx = queue[head++];
@@ -947,6 +983,15 @@
             sumX += x;
             sumY += y;
             count++;
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+
+            if (y === 0 || matches[idx - width] === 0) perimeterEdges++;
+            if (y === height - 1 || matches[idx + width] === 0) perimeterEdges++;
+            if (x === 0 || matches[idx - 1] === 0) perimeterEdges++;
+            if (x === width - 1 || matches[idx + 1] === 0) perimeterEdges++;
 
             // 4-connectivity neighbors
             const neighbors = [
@@ -964,10 +1009,14 @@
             }
         }
 
+        const bboxW = Math.max(1, maxX - minX + 1);
+        const bboxH = Math.max(1, maxY - minY + 1);
+
         return {
             cx: Math.round(sumX / count),
             cy: Math.round(sumY / count),
             size: count,
+            shapeSignature: buildShapeSignature(count, perimeterEdges, bboxW, bboxH),
         };
     }
 
@@ -1111,6 +1160,43 @@
         a.download = `PlanScan_Inventaire_${formatDate()}.csv`;
         a.click();
         URL.revokeObjectURL(url);
+    }
+
+    function buildShapeSignature(area, perimeterEdges, bboxW, bboxH) {
+        const perimeter = Math.max(1, perimeterEdges);
+        const circularity = Math.min(1, (4 * Math.PI * area) / (perimeter * perimeter));
+        const aspectRatio = Math.max(bboxW, bboxH) / Math.max(1, Math.min(bboxW, bboxH));
+        const fillRatio = area / Math.max(1, bboxW * bboxH);
+
+        return {
+            area,
+            perimeter,
+            circularity,
+            aspectRatio,
+            fillRatio,
+            bboxW,
+            bboxH,
+        };
+    }
+
+    function shapeDistance(a, b) {
+        if (!a || !b) return 0;
+
+        const dc = Math.abs(a.circularity - b.circularity);
+        const da = Math.abs(Math.log(a.aspectRatio) - Math.log(b.aspectRatio));
+        const df = Math.abs(a.fillRatio - b.fillRatio);
+
+        return (dc * 1.4) + (da * 1.0) + (df * 1.2);
+    }
+
+    function areShapesCompatible(a, b) {
+        if (!a || !b) return true;
+
+        // Reject components that are drastically smaller/larger than legend sample.
+        const areaRatio = Math.max(a.area, b.area) / Math.max(1, Math.min(a.area, b.area));
+        if (areaRatio > 28) return false;
+
+        return shapeDistance(a, b) <= 0.8;
     }
 
     // =============================================
