@@ -642,8 +642,13 @@
                 const dg = c.color.g - d.color.g;
                 const db = c.color.b - d.color.b;
                 const sameColor = (dr * dr + dg * dg + db * db) < colorThresholdSq;
+                if (!sameColor) continue;
+
+                // In the legend, symbols are at the same scale, so also compare size
+                const sizeRatio = Math.max(c.size, d.size) / Math.max(1, Math.min(c.size, d.size));
+                const sameSize = sizeRatio < 3;
                 const sameShape = areShapesCompatible(c.shapeSignature, d.shapeSignature);
-                if (sameColor && sameShape) {
+                if (sameSize && sameShape) {
                     duplicate = true;
                     break;
                 }
@@ -786,9 +791,11 @@
         div.className = 'mapping-item';
         div.dataset.id = mapping.id;
 
+        const shapeLbl = mapping.shapeSignature ? `<span class="mapping-shape-label" title="Forme détectée">${shapeLabel(mapping.shapeSignature)}</span>` : '';
         div.innerHTML = `
             <input type="color" class="mapping-color-input" value="${mapping.color.hex}" title="Changer la couleur">
             <input type="text" class="mapping-name-input" value="${escapeHTML(mapping.name)}" placeholder="Nom de l'équipement...">
+            ${shapeLbl}
             <span class="mapping-count-badge" title="Nombre détecté"></span>
             <button class="mapping-delete" title="Supprimer">
                 <svg viewBox="0 0 20 20" width="14" height="14"><path d="M6 6l8 8M14 6l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -1162,11 +1169,32 @@
         URL.revokeObjectURL(url);
     }
 
+    function shapeLabel(sig) {
+        if (!sig) return '';
+        const { circularity, aspectRatio, fillRatio } = sig;
+        if (aspectRatio > 2.2) return '▬ rect.';
+        if (circularity > 0.82 && fillRatio > 0.68) return '● cercle';
+        if (circularity > 0.68 && fillRatio > 0.82) return '■ carré';
+        if (fillRatio < 0.55 && circularity < 0.72) return '▲ triangle';
+        if (fillRatio > 0.78 && aspectRatio < 1.4) return '■ carré';
+        if (circularity > 0.72) return '● cercle';
+        return '◆ forme';
+    }
+
     function buildShapeSignature(area, perimeterEdges, bboxW, bboxH) {
-        const perimeter = Math.max(1, perimeterEdges);
+        // Correct for staircase effect on digitized boundaries.
+        // Grid-based perimeter overestimates by ~(4/π) on average for curved shapes.
+        const rawPerimeter = Math.max(1, perimeterEdges);
+        const perimeter = rawPerimeter * (Math.PI / 4);
+
         const circularity = Math.min(1, (4 * Math.PI * area) / (perimeter * perimeter));
         const aspectRatio = Math.max(bboxW, bboxH) / Math.max(1, Math.min(bboxW, bboxH));
         const fillRatio = area / Math.max(1, bboxW * bboxH);
+
+        // Normalized compactness: independent alternative to circularity
+        // Uses bounding box perimeter as reference to reduce digitization noise
+        const bboxPerimeter = 2 * (bboxW + bboxH);
+        const compactness = bboxPerimeter > 0 ? (4 * Math.PI * area) / (bboxPerimeter * bboxPerimeter) : 0;
 
         return {
             area,
@@ -1174,6 +1202,7 @@
             circularity,
             aspectRatio,
             fillRatio,
+            compactness,
             bboxW,
             bboxH,
         };
@@ -1185,18 +1214,27 @@
         const dc = Math.abs(a.circularity - b.circularity);
         const da = Math.abs(Math.log(a.aspectRatio) - Math.log(b.aspectRatio));
         const df = Math.abs(a.fillRatio - b.fillRatio);
+        const dk = Math.abs(a.compactness - b.compactness);
 
-        return (dc * 1.4) + (da * 1.0) + (df * 1.2);
+        // Higher weights and additional metric for better discrimination
+        return (dc * 2.0) + (da * 1.2) + (df * 2.0) + (dk * 1.5);
     }
 
     function areShapesCompatible(a, b) {
         if (!a || !b) return true;
 
-        // Reject components that are drastically smaller/larger than legend sample.
-        const areaRatio = Math.max(a.area, b.area) / Math.max(1, Math.min(a.area, b.area));
-        if (areaRatio > 28) return false;
+        // Quick reject on aspect ratio mismatch (e.g. circle vs rectangle)
+        const arMax = Math.max(a.aspectRatio, b.aspectRatio);
+        const arMin = Math.min(a.aspectRatio, b.aspectRatio);
+        if (arMax / Math.max(1, arMin) > 2.0) return false;
 
-        return shapeDistance(a, b) <= 0.8;
+        // Quick reject on fillRatio difference (e.g. triangle ~0.5 vs square ~1.0)
+        if (Math.abs(a.fillRatio - b.fillRatio) > 0.18) return false;
+
+        // Quick reject on circularity difference (e.g. circle ~0.9+ vs triangle ~0.6)
+        if (Math.abs(a.circularity - b.circularity) > 0.18) return false;
+
+        return shapeDistance(a, b) <= 0.40;
     }
 
     // =============================================
