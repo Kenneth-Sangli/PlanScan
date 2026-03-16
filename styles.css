@@ -265,6 +265,10 @@ body {
     cursor: grab;
 }
 
+.canvas-wrapper.tool-legend {
+    cursor: crosshair;
+}
+
 .canvas-wrapper.tool-move:active {
     cursor: grabbing;
 }
@@ -537,6 +541,12 @@ body {
 
 .btn-outline:hover {
     background: var(--gray-50);
+}
+
+.btn-outline.active {
+    border-color: var(--blue-600);
+    color: var(--blue-600);
+    background: var(--blue-50);
 }
 
 .btn-full {

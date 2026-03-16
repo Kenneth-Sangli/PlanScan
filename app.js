@@ -27,6 +27,9 @@
         isPanning: false,
         lastMouse: { x: 0, y: 0 },
         nextMappingId: 1,
+        legendSelection: null,  // {x,y,w,h}
+        legendDraft: null,      // {x1,y1,x2,y2}
+        isSelectingLegend: false,
     };
 
     // =============================================
@@ -56,6 +59,8 @@
 
     const mappingList = $('#mappingList');
     const btnAddMapping = $('#btnAddMapping');
+    const btnLegendAssist = $('#btnLegendAssist');
+    const legendHint = $('#legendHint');
     const btnAnalyze = $('#btnAnalyze');
     const analysisProgress = $('#analysisProgress');
     const progressFill = $('#progressFill');
@@ -87,6 +92,7 @@
         bindToolbar();
         bindCanvas();
         bindConfig();
+        bindLegendAssistant();
         bindModal();
         bindExport();
         updateAnalyzeButton();
@@ -243,6 +249,16 @@
 
         // Mouse down
         canvasWrapper.addEventListener('mousedown', (e) => {
+            if (state.tool === 'legend') {
+                const pos = screenToImage(e);
+                if (!pos) return;
+                state.isSelectingLegend = true;
+                state.legendDraft = { x1: pos.x, y1: pos.y, x2: pos.x, y2: pos.y };
+                drawLegendDraft();
+                e.preventDefault();
+                return;
+            }
+
             if (state.tool === 'move' || e.button === 1) {
                 state.isPanning = true;
                 state.lastMouse = { x: e.clientX, y: e.clientY };
@@ -257,6 +273,15 @@
                 state.panY += e.clientY - state.lastMouse.y;
                 state.lastMouse = { x: e.clientX, y: e.clientY };
                 applyTransform();
+                return;
+            }
+
+            if (state.isSelectingLegend && state.legendDraft) {
+                const pos = screenToImage(e);
+                if (!pos) return;
+                state.legendDraft.x2 = pos.x;
+                state.legendDraft.y2 = pos.y;
+                drawLegendDraft();
                 return;
             }
 
@@ -279,7 +304,25 @@
         });
 
         // Mouse up
-        window.addEventListener('mouseup', () => {
+        window.addEventListener('mouseup', async () => {
+            if (state.isSelectingLegend && state.legendDraft) {
+                state.isSelectingLegend = false;
+                const rect = normalizeRect(state.legendDraft);
+                state.legendDraft = null;
+                overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+                if (rect.w >= 20 && rect.h >= 20) {
+                    state.legendSelection = rect;
+                    await extractFromLegendSelection(rect);
+                } else if (legendHint) {
+                    legendHint.textContent = 'Zone trop petite. Recommencez avec une zone de légende plus grande.';
+                }
+
+                if (state.results.length > 0) {
+                    drawMarkers();
+                }
+            }
+
             state.isPanning = false;
         });
 
@@ -390,7 +433,7 @@
             state.zoom = Math.max(0.05, state.zoom * 0.8);
             applyTransform();
         });
-
+        
         btnFitView.addEventListener('click', fitToView);
     }
 
@@ -398,8 +441,15 @@
         state.tool = tool;
         btnPipette.classList.toggle('active', tool === 'pipette');
         btnMove.classList.toggle('active', tool === 'move');
+        if (btnLegendAssist) {
+            btnLegendAssist.classList.toggle('active', tool === 'legend');
+        }
         canvasWrapper.classList.toggle('tool-move', tool === 'move');
+        canvasWrapper.classList.toggle('tool-legend', tool === 'legend');
         if (tool === 'move') pipettePreview.style.display = 'none';
+        if (tool !== 'legend') {
+            state.legendDraft = null;
+        }
     }
 
     // =============================================
@@ -419,6 +469,22 @@
         btnAnalyze.addEventListener('click', runAnalysis);
     }
 
+    function bindLegendAssistant() {
+        if (!btnLegendAssist) return;
+
+        btnLegendAssist.addEventListener('click', () => {
+            if (!state.imageData) {
+                alert('Chargez d\'abord un plan avant d\'utiliser l\'assistant légende.');
+                return;
+            }
+
+            setTool('legend');
+            if (legendHint) {
+                legendHint.textContent = 'Mode légende actif : cliquez-glissez sur la zone de légende du plan.';
+            }
+        });
+    }
+
     function addMapping(color, name) {
         const id = state.nextMappingId++;
         const hex = rgbToHex(color.r, color.g, color.b);
@@ -426,6 +492,264 @@
         state.mappings.push(mapping);
         renderMappingItem(mapping);
         updateAnalyzeButton();
+    }
+
+    function addOrMergeMapping(color, name) {
+        const thresholdSq = 24 * 24;
+        let existing = null;
+
+        for (const mapping of state.mappings) {
+            const dr = mapping.color.r - color.r;
+            const dg = mapping.color.g - color.g;
+            const db = mapping.color.b - color.b;
+            if ((dr * dr + dg * dg + db * db) <= thresholdSq) {
+                existing = mapping;
+                break;
+            }
+        }
+
+        if (!existing) {
+            addMapping(color, name || 'Équipement à confirmer');
+            return;
+        }
+
+        if (name && (!existing.name || /^Équipement à confirmer/i.test(existing.name))) {
+            existing.name = name;
+            const item = mappingList.querySelector(`[data-id="${existing.id}"]`);
+            if (item) {
+                const nameInput = item.querySelector('.mapping-name-input');
+                nameInput.value = name;
+            }
+        }
+
+        updateAnalyzeButton();
+    }
+
+    async function extractFromLegendSelection(rect) {
+        try {
+            analysisProgress.style.display = 'block';
+            progressFill.style.width = '10%';
+            progressText.textContent = 'Lecture de la légende...';
+
+            const chips = detectLegendColorChips(rect);
+            progressFill.style.width = '45%';
+
+            let labels = [];
+            if (typeof Tesseract !== 'undefined') {
+                labels = await ocrLegendLabels(rect);
+            }
+            progressFill.style.width = '75%';
+
+            if (chips.length === 0) {
+                if (legendHint) {
+                    legendHint.textContent = 'Aucune pastille colorée détectée dans la zone sélectionnée.';
+                }
+                progressText.textContent = 'Aucune couleur détectée.';
+                setTool('pipette');
+                setTimeout(() => {
+                    analysisProgress.style.display = 'none';
+                }, 700);
+                return;
+            }
+
+            chips.forEach((chip, i) => {
+                const label = labels[i] || `Équipement à confirmer ${i + 1}`;
+                addOrMergeMapping(chip.color, label);
+            });
+
+            if (legendHint) {
+                legendHint.textContent = `${chips.length} couleur(s) détectée(s) depuis la légende. Vérifiez/ajustez les noms avant analyse.`;
+            }
+            progressFill.style.width = '100%';
+            progressText.textContent = 'Légende importée.';
+            setTool('pipette');
+            clearResults();
+
+            setTimeout(() => {
+                analysisProgress.style.display = 'none';
+            }, 800);
+        } catch (err) {
+            console.error('Legend extraction error:', err);
+            if (legendHint) {
+                legendHint.textContent = 'Impossible de lire la légende automatiquement. Utilisez la pipette en mode manuel.';
+            }
+            setTool('pipette');
+            analysisProgress.style.display = 'none';
+        }
+    }
+
+    function detectLegendColorChips(rect) {
+        const { width, data } = state.imageData;
+        const maskW = rect.w;
+        const maskH = rect.h;
+        const mask = new Uint8Array(maskW * maskH);
+
+        for (let y = 0; y < maskH; y++) {
+            for (let x = 0; x < maskW; x++) {
+                const gx = rect.x + x;
+                const gy = rect.y + y;
+                const idx = (gy * width + gx) * 4;
+                const r = data[idx];
+                const g = data[idx + 1];
+                const b = data[idx + 2];
+
+                const max = Math.max(r, g, b) / 255;
+                const min = Math.min(r, g, b) / 255;
+                const sat = max === 0 ? 0 : (max - min) / max;
+
+                if (sat > 0.32 && max > 0.2) {
+                    mask[y * maskW + x] = 1;
+                }
+            }
+        }
+
+        const labels = new Int32Array(maskW * maskH);
+        let label = 0;
+        const components = [];
+
+        for (let y = 0; y < maskH; y++) {
+            for (let x = 0; x < maskW; x++) {
+                const idx = y * maskW + x;
+                if (mask[idx] !== 1 || labels[idx] !== 0) continue;
+
+                label++;
+                const comp = bfsRegion(mask, labels, maskW, maskH, x, y, label, rect.x, rect.y);
+
+                if (comp.size >= 20 && comp.size <= 7000) {
+                    components.push(comp);
+                }
+            }
+        }
+
+        components.sort((a, b) => a.cy - b.cy);
+
+        const dedup = [];
+        const colorThresholdSq = 18 * 18;
+
+        for (const c of components) {
+            let duplicate = false;
+            for (const d of dedup) {
+                const dr = c.color.r - d.color.r;
+                const dg = c.color.g - d.color.g;
+                const db = c.color.b - d.color.b;
+                if ((dr * dr + dg * dg + db * db) < colorThresholdSq) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) dedup.push(c);
+        }
+
+        return dedup;
+    }
+
+    async function ocrLegendLabels(rect) {
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = rect.w;
+        tempCanvas.height = rect.h;
+        const tctx = tempCanvas.getContext('2d');
+        tctx.drawImage(planCanvas, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+
+        const result = await Tesseract.recognize(tempCanvas, 'fra+eng', {
+            logger: (m) => {
+                if (m.status === 'recognizing text') {
+                    progressText.textContent = 'OCR légende en cours...';
+                    progressFill.style.width = `${Math.round(45 + (m.progress * 30))}%`;
+                }
+            },
+        });
+
+        let lines = [];
+        if (result && result.data && Array.isArray(result.data.lines)) {
+            lines = result.data.lines
+                .map(l => (l.text || '').trim())
+                .filter(Boolean);
+        }
+
+        if (lines.length === 0) {
+            const text = (result && result.data && result.data.text) ? result.data.text : '';
+            lines = text
+                .split(/\r?\n/)
+                .map(s => s.trim())
+                .filter(Boolean);
+        }
+
+        return lines;
+    }
+
+    function bfsRegion(mask, labels, width, height, startX, startY, label, offsetX, offsetY) {
+        const queue = [startX + startY * width];
+        labels[startY * width + startX] = label;
+        let head = 0;
+        let sumX = 0;
+        let sumY = 0;
+        let size = 0;
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+
+        while (head < queue.length) {
+            const idx = queue[head++];
+            const x = idx % width;
+            const y = (idx - x) / width;
+            const gx = offsetX + x;
+            const gy = offsetY + y;
+
+            const i = (gy * state.imageData.width + gx) * 4;
+            sumR += state.imageData.data[i];
+            sumG += state.imageData.data[i + 1];
+            sumB += state.imageData.data[i + 2];
+
+            sumX += gx;
+            sumY += gy;
+            size++;
+
+            const neighbors = [
+                y > 0 ? idx - width : -1,
+                y < height - 1 ? idx + width : -1,
+                x > 0 ? idx - 1 : -1,
+                x < width - 1 ? idx + 1 : -1,
+            ];
+
+            for (const n of neighbors) {
+                if (n >= 0 && mask[n] === 1 && labels[n] === 0) {
+                    labels[n] = label;
+                    queue.push(n);
+                }
+            }
+        }
+
+        return {
+            cx: Math.round(sumX / size),
+            cy: Math.round(sumY / size),
+            size,
+            color: {
+                r: Math.round(sumR / size),
+                g: Math.round(sumG / size),
+                b: Math.round(sumB / size),
+            },
+        };
+    }
+
+    function drawLegendDraft() {
+        if (!state.legendDraft) return;
+        const r = normalizeRect(state.legendDraft);
+        overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+        overlayCtx.strokeStyle = '#1a56db';
+        overlayCtx.lineWidth = 2;
+        overlayCtx.setLineDash([8, 6]);
+        overlayCtx.strokeRect(r.x, r.y, r.w, r.h);
+        overlayCtx.setLineDash([]);
+        overlayCtx.fillStyle = 'rgba(26, 86, 219, 0.14)';
+        overlayCtx.fillRect(r.x, r.y, r.w, r.h);
+    }
+
+    function normalizeRect(rect) {
+        const x = Math.min(rect.x1, rect.x2);
+        const y = Math.min(rect.y1, rect.y2);
+        const w = Math.abs(rect.x2 - rect.x1);
+        const h = Math.abs(rect.y2 - rect.y1);
+        return { x, y, w, h };
     }
 
     function renderMappingItem(mapping) {

@@ -6,6 +6,7 @@
     <title>PlanScan — Analyse de Plans | Eiffage</title>
     <link rel="stylesheet" href="styles.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 </head>
 <body>
     <!-- HEADER -->
@@ -128,6 +129,12 @@
                     <svg viewBox="0 0 20 20" width="16" height="16"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
                     Ajouter une couleur
                 </button>
+
+                <button class="btn btn-outline btn-full" id="btnLegendAssist" style="margin-top:8px;">
+                    <svg viewBox="0 0 20 20" width="16" height="16"><path d="M3 3h14v14H3z" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M6 6h8M6 10h8M6 14h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    Assistant légende
+                </button>
+                <p class="config-hint" id="legendHint" style="margin-top:8px; margin-bottom:0;">Sélectionnez une zone de légende sur le plan pour pré-remplir automatiquement les correspondances couleur → équipement.</p>
             </div>
 
             <div class="config-section">
